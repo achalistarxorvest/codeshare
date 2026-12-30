@@ -1,8 +1,24 @@
 const TTL = 5 * 60 * 1000;          // code and data lifetime
-const CHUNK = 64 * 1024;            // transfer chunk size
+const CHUNK = 16 * 1024;            // small chunks work on every browser
 const MAX_BUFFER = 4 * 1024 * 1024; // pause sending above this
+const MAX_TOTAL = 1024 ** 3;        // 1 GB per share
+const READ_BLOCK = 1024 * 1024;     // read files 1 MB at a time
+const PART = 200;                   // file names per list message
+const STALL = 60000;                // give up on a silent device
 const PREFIX = 'codeshare-v1-';     // change this to your own unique value
-const PEER_OPTIONS = window.PEER_OPTIONS || {};
+
+// connection settings: adds your TURN relay (js/config.js) when one is set
+async function loadPeerOptions() {
+  if (window.PEER_OPTIONS) return window.PEER_OPTIONS;
+  if (!window.TURN_API_URL) return {};
+  try {
+    const res = await fetch(window.TURN_API_URL, { signal: AbortSignal.timeout(6000) });
+    const iceServers = await res.json();
+    if (res.ok && Array.isArray(iceServers)) return { config: { iceServers } };
+  } catch { /* fall back to the defaults */ }
+  return {};
+}
+const peerOptions = loadPeerOptions();
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -66,20 +82,35 @@ const setTheme = (t) => {
   document.documentElement.dataset.bsTheme = t;
   try { localStorage.setItem('theme', t); } catch {}
 };
-try { setTheme(localStorage.getItem('theme') || 'dark'); } catch {}
+try { setTheme(localStorage.getItem('theme') || 'light'); } catch {}
 $('#themeBtn').onclick = () => setTheme(document.documentElement.dataset.bsTheme === 'dark' ? 'light' : 'dark');
 
 /* ---------- choosing content ---------- */
 let items = []; // { file, path }
 
+const textSize = () => new Blob([$('#textInput').value]).size;
+const TOO_BIG = 'Limit is 1 GB. You cannot share a file or folder larger than this.';
+
 function addFiles(list) {
+  const key = (p, f) => `${p}|${f.size}|${f.lastModified}`;
+  const have = new Set(items.map((i) => key(i.path, i.file)));
+  const fresh = [];
   for (const entry of list) {
     const file = entry.file || entry;
     const path = entry.path || file.webkitRelativePath || file.name;
-    if (!items.some((i) => i.path === path && i.file.size === file.size && i.file.lastModified === file.lastModified))
-      items.push({ file, path });
+    if (!have.has(key(path, file))) { have.add(key(path, file)); fresh.push({ file, path }); }
   }
+  const total = [...items, ...fresh].reduce((s, i) => s + i.file.size, textSize());
+  if (total > MAX_TOTAL) return warn(`${TOO_BIG} You selected ${fmtSize(total)}.`);
+  $('#limitAlert').classList.add('d-none');
+  items = items.concat(fresh);
   renderSelected();
+}
+function warn(message) {
+  $('#limitAlert').textContent = message;
+  $('#limitAlert').classList.remove('d-none');
+  animateCss($('#limitAlert'), 'headShake');
+  toast(message);
 }
 function renderSelected() {
   const list = $('#selectedList');
@@ -94,11 +125,19 @@ function renderSelected() {
   });
   if (items.length > 200) list.append(el('li', '', `+ ${items.length - 200} more`));
   $('#selectedHead').classList.toggle('d-none', !items.length);
-  $('#selectedSummary').textContent = `${items.length} file(s), ${fmtSize(items.reduce((s, i) => s + i.file.size, 0))}`;
+  const size = items.reduce((s, i) => s + i.file.size, 0);
+  $('#selectedSummary').textContent = `${items.length} file(s), ${fmtSize(size)}`;
+  $('#usage').style.width = `${Math.min(100, size / MAX_TOTAL * 100)}%`;
+  $('#usageText').textContent = `${fmtSize(size)} of 1 GB`;
 }
-$$('.picker').forEach((b) => b.addEventListener('click', () => $(`#${b.dataset.input}`).click()));
+$$('.picker').forEach((b) => b.addEventListener('click', () => {
+  // many phone browsers cannot pick a whole folder
+  if (b.dataset.input === 'pickFolder' && /Android|iPhone|iPad/i.test(navigator.userAgent))
+    toast('If your phone does not open folders, use "Files" and select all, or send a ZIP.');
+  $(`#${b.dataset.input}`).click();
+}));
 $$('input[type=file]').forEach((input) => input.addEventListener('change', () => { addFiles([...input.files]); input.value = ''; }));
-$('#clearBtn').onclick = () => { items = []; renderSelected(); };
+$('#clearBtn').onclick = () => { items = []; $('#limitAlert').classList.add('d-none'); renderSelected(); };
 $('#textInput').addEventListener('input', (e) => {
   const v = e.target.value;
   $('#textStats').textContent = `${v ? v.split('\n').length.toLocaleString() : 0} lines, ${v.length.toLocaleString()} characters`;
@@ -131,24 +170,30 @@ document.addEventListener('drop', async (e) => {
 });
 
 /* ---------- SENDER ---------- */
-let sendPeer = null, sendTick = null, payload = null, code = '', deadline = 0, activeTransfers = 0, delivered = 0;
+let sendPeer = null, sendTick = null, payload = null, code = '', deadline = 0, activeTransfers = 0, delivered = 0, deviceNo = 0;
 
 const randomCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
 
-$('#createBtn').onclick = () => {
+$('#createBtn').onclick = async () => {
   const text = $('#textInput').value;
   if (!text && !items.length) return toast('Add some text or a file first');
   if (!window.Peer) return toast('Network library did not load. Check your internet.');
+  if (items.reduce((s, i) => s + i.file.size, textSize()) > MAX_TOTAL) return warn(TOO_BIG);
+  $('#receivers').replaceChildren();
+  delivered = 0; deviceNo = 0;
+  $('#deliveredCount').textContent = '0';
+  $('#devices').classList.add('d-none');
   payload = [];
   if (text) payload.push({ blob: new Blob([text], { type: 'text/plain' }), path: 'shared-text.txt', isText: true });
   items.forEach((i) => payload.push({ blob: i.file, path: i.path }));
   $('#createBtn').disabled = true;
-  openSender(0);
+  openSender(0, await peerOptions);
+  keepAwake();
 };
 
-function openSender(attempt) {
+function openSender(attempt, options) {
   code = randomCode();
-  const peer = new Peer(PREFIX + code, PEER_OPTIONS);
+  const peer = new Peer(PREFIX + code, options);
   sendPeer = peer;
   peer.on('open', () => {
     if (deadline) return; // reconnect, keep the original expiry
@@ -159,100 +204,131 @@ function openSender(attempt) {
   peer.on('connection', onReceiver);
   peer.on('disconnected', () => { if (!peer.destroyed && deadline > Date.now()) peer.reconnect(); });
   peer.on('error', (err) => {
-    if (err.type === 'unavailable-id' && attempt < 5) { peer.destroy(); openSender(attempt + 1); return; }
+    if (err.type === 'unavailable-id' && attempt < 5) { peer.destroy(); openSender(attempt + 1, options); return; }
     if (!deadline) { stopSharing(); toast('Could not create a code. Check your internet and try again.'); }
   });
 }
+
+const qrcodeAvailable = () => window.qrcode && window.qrcode(0, 'M');
+const shareUrl = () => `${location.origin}${location.pathname}?code=${code}`;
+
+// keep a phone screen on while sharing; reconnect after switching apps
+let wakeLock = null;
+async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !sendPeer) return;
+  keepAwake();
+  if (sendPeer.disconnected && !sendPeer.destroyed) sendPeer.reconnect();
+});
 
 function showCode() {
   $('#composer').classList.add('d-none');
   $('#codeView').classList.remove('d-none');
   $('#codeDigits').replaceChildren(...[...code].map((d) => el('span', '', d)));
+  const qr = qrcodeAvailable();
+  if (qr) { qr.addData(shareUrl()); qr.make(); $('#qr').innerHTML = qr.createSvgTag({ cellSize: 4, margin: 8, scalable: true }); }
   // anime.js
   if (window.anime && !reduced) anime({ targets: '#codeDigits span', translateY: [-40, 0], opacity: [0, 1], rotateX: [90, 0], delay: anime.stagger(90), easing: 'easeOutElastic(1, .7)' });
 }
 
+// the 5 minutes do not run while any device is receiving
 function updateSendTimer() {
+  if (activeTransfers > 0) deadline = Date.now() + TTL;
   const left = deadline - Date.now();
-  $('#sendTimer').textContent = fmtTime(left);
+  $('#sendTimer').textContent = activeTransfers ? 'after sending finishes' : fmtTime(left);
+  $('#timeLabel').textContent = activeTransfers ? 'Timer starts' : 'Expires in';
   $('#timeBar').style.width = `${Math.max(0, left / TTL * 100)}%`;
-  // a transfer that started in time is allowed to finish
-  if (left <= 0 && !activeTransfers) { stopSharing(); toast('Code expired'); }
+  if (left <= 0) { stopSharing(); toast('Code expired'); }
 }
 
 function stopSharing() {
   clearInterval(sendTick);
   sendPeer?.destroy();
+  wakeLock?.release().catch(() => {}); wakeLock = null;
   sendPeer = null; payload = null; deadline = 0; code = ''; activeTransfers = 0;
-  delivered = 0;
-  $('#deliveredCount').textContent = '0';
-  $('#autoAccept').checked = false;
-  $('#receivers').replaceChildren();
+  $$('#receivers .state.live').forEach((n) => { n.textContent = 'Stopped'; n.className = 'state badge text-bg-secondary'; });
   $('#codeView').classList.add('d-none');
   $('#composer').classList.remove('d-none');
   $('#createBtn').disabled = false;
 }
-// turning the switch on also accepts everyone already waiting
-$('#autoAccept').onchange = (e) => { if (e.target.checked) $$('.accept-btn').forEach((b) => b.click()); };
 $('#stopBtn').onclick = () => { stopSharing(); toast('Sharing stopped'); };
 $('#copyCodeBtn').onclick = () => copy(code);
 $('#shareLinkBtn').onclick = async () => {
-  const url = `${location.origin}${location.pathname}?code=${code}`;
+  const url = shareUrl();
   if (navigator.share) { try { await navigator.share({ title: 'CodeShare', text: `Code: ${code}`, url }); } catch {} }
   else copy(url);
 };
 
+// every device that connects with the code receives the data straight away
 function onReceiver(conn) {
-  if (Date.now() >= deadline) return conn.close();
-  const card = el('div', 'glass p-3 mb-2');
-  const status = el('div', 'mb-2', 'A device wants to receive your data.');
-  const accept = el('button', 'btn btn-success btn-sm me-2', 'Accept');
-  const reject = el('button', 'btn btn-outline-danger btn-sm', 'Reject');
+  if (Date.now() >= deadline && !activeTransfers) return conn.close();
+  const number = ++deviceNo;
+  const card = el('div', 'device');
+  const icon = el('i', 'bi bi-phone device-icon');
+  const name = el('strong', 'd-block', `Device ${number}`);
+  const info = el('small', 'text-secondary', 'Connecting...');
+  const state = el('span', 'state live badge text-bg-warning', 'Connecting');
   const bar = el('div', 'progress-bar');
-  const wrap = el('div', 'progress d-none'); wrap.append(bar);
-  card.append(status, accept, reject, wrap);
-  $('#receivers').append(card);
-  animateCss(card, 'bounceIn');
+  const wrap = el('div', 'progress'); wrap.append(bar);
+  const mid = el('div', 'flex-grow-1 min-w-0'); mid.append(name, info, wrap);
+  card.append(icon, mid, state);
+  $('#receivers').prepend(card);
+  $('#devices').classList.remove('d-none');
+  animateCss(card, 'fadeInUp');
 
-  let busy = false;
-  const finish = () => { if (busy) { busy = false; activeTransfers = Math.max(0, activeTransfers - 1); } };
-  accept.className += ' accept-btn';
-  accept.onclick = async () => {
-    if (!conn.open || Date.now() >= deadline) return toast('That request is no longer active');
-    accept.remove(); reject.remove(); wrap.classList.remove('d-none');
-    status.textContent = 'Sending...';
+  let busy = false, ackTimer = null;
+  const setState = (text, color, live = false) => { state.textContent = text; state.className = `state ${live ? 'live ' : ''}badge text-bg-${color}`; };
+  const finish = () => {
+    clearTimeout(ackTimer);
+    if (!busy) return;
+    busy = false;
+    activeTransfers = Math.max(0, activeTransfers - 1);
+    if (!activeTransfers) deadline = Date.now() + TTL; // fresh 5 minutes
+  };
+  const stalled = setTimeout(() => { if (!conn.open) setState('Failed', 'danger'); }, 30000);
+  const start = async () => {
+    clearTimeout(stalled);
+    if (!payload) return;
+    setState('Sending', 'info', true);
     busy = true; activeTransfers += 1;
     try {
-      await transfer(conn, payload, (p) => { bar.style.width = `${p}%`; });
-      status.textContent = 'Sent. Waiting for the other device to confirm...';
-    } catch { status.textContent = 'Transfer stopped.'; finish(); }
+      await transfer(conn, payload, (sent, total) => {
+        const pct = total ? sent / total * 100 : 100;
+        bar.style.width = `${pct}%`;
+        info.textContent = `${info.dataset.device || 'Device'} - ${Math.floor(pct)}% (${fmtSize(sent)} of ${fmtSize(total)})`;
+      });
+      if (busy) ackTimer = setTimeout(() => { setState('Not confirmed', 'secondary'); finish(); }, 3 * STALL);
+    } catch { setState('Stopped', 'danger'); finish(); conn.close(); }
   };
-  reject.onclick = () => {
-    if (conn.open) conn.send(JSON.stringify({ type: 'rejected' }));
-    setTimeout(() => conn.close(), 300);
-    card.remove();
-  };
+  if (conn.open) start(); else conn.on('open', start);
   conn.on('data', (data) => {
-    if (typeof data === 'string' && JSON.parse(data).type === 'received') {
-      status.textContent = 'Delivered successfully.'; finish(); celebrate();
+    if (typeof data !== 'string') return;
+    const msg = JSON.parse(data);
+    if (msg.type === 'hello') {
+      info.dataset.device = String(msg.device).slice(0, 40);
+      name.textContent = `Device ${number}: ${info.dataset.device}`;
+      icon.className = `bi ${/PC|Mac|Linux/.test(info.dataset.device) ? 'bi-laptop' : /iPad|tablet/.test(info.dataset.device) ? 'bi-tablet' : 'bi-phone'} device-icon`;
+    }
+    if (msg.type === 'received') {
+      setState('Delivered', 'success'); finish(); celebrate();
       $('#deliveredCount').textContent = ++delivered;
     }
   });
-  // the channel must be open before anything can be sent
-  const autoStart = () => { if ($('#autoAccept').checked && accept.isConnected) accept.click(); };
-  if (conn.open) autoStart(); else conn.on('open', autoStart);
   conn.on('close', () => {
-    if (busy) status.textContent = 'The other device disconnected.';
-    else if (accept.isConnected) card.remove();
+    clearTimeout(stalled);
+    if (busy) setState('Disconnected', 'danger');
     finish();
   });
 }
 
 function waitForDrain(channel) {
   return new Promise((resolve, reject) => {
+    let last = channel.bufferedAmount, since = Date.now();
     const check = () => {
       if (channel.readyState !== 'open') return reject(new Error('closed'));
       if (channel.bufferedAmount <= MAX_BUFFER) return resolve();
+      if (channel.bufferedAmount !== last) { last = channel.bufferedAmount; since = Date.now(); }
+      if (Date.now() - since > STALL) return reject(new Error('stalled'));
       setTimeout(check, 20);
     };
     check();
@@ -262,33 +338,50 @@ function waitForDrain(channel) {
 async function transfer(conn, list, onProgress) {
   const channel = conn.dataChannel;
   const total = list.reduce((s, i) => s + i.blob.size, 0);
-  let sent = 0;
+  let sent = 0, shown = 0;
   const post = async (data) => {
     await waitForDrain(channel);
     channel.send(data);
   };
-  await post(JSON.stringify({ type: 'manifest', files: list.map((i) => ({ path: i.path, size: i.blob.size, mime: i.blob.type, isText: !!i.isText })) }));
+  // the file list is sent in parts so that huge folders fit
+  for (let i = 0; i < list.length; i += PART) {
+    await post(JSON.stringify({ type: 'manifest', last: i + PART >= list.length,
+      files: list.slice(i, i + PART).map((f) => ({ path: f.path, size: f.blob.size, mime: f.blob.type, isText: !!f.isText })) }));
+  }
   for (const item of list) {
-    for (let offset = 0; offset < item.blob.size; offset += CHUNK) {
-      const buf = await item.blob.slice(offset, offset + CHUNK).arrayBuffer();
-      await post(buf);
-      sent += buf.byteLength;
-      onProgress(total ? sent / total * 100 : 100);
+    for (let start = 0; start < item.blob.size; start += READ_BLOCK) {
+      const block = await item.blob.slice(start, start + READ_BLOCK).arrayBuffer();
+      for (let o = 0; o < block.byteLength; o += CHUNK) {
+        const piece = block.slice(o, o + CHUNK);
+        await post(piece);
+        sent += piece.byteLength;
+        if (Date.now() - shown > 150) { shown = Date.now(); onProgress(sent, total); }
+      }
     }
   }
-  onProgress(100);
+  onProgress(total, total);
   await post(JSON.stringify({ type: 'done' }));
 }
 
 /* ---------- RECEIVER ---------- */
-let recvPeer = null, recvTick = null, urls = [], received = [];
+let recvPeer = null, recvTick = null, idleTick = null, urls = [], received = [];
 
 const safePath = (p) => String(p).split(/[\\/]+/).filter((s) => s && s !== '.' && s !== '..').join('/') || 'file';
 
-$('#codeInput').addEventListener('input', (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6); });
+$('#codeInput').addEventListener('input', (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6);
+  if (e.target.value.length === 6) $('#receiveForm').requestSubmit(); // no extra tap needed
+});
+
+function deviceName() {
+  const u = navigator.userAgent;
+  const os = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? 'iPad'
+    : /Android/.test(u) ? (/Mobile/.test(u) ? 'Android phone' : 'Android tablet') : /Windows/.test(u) ? 'Windows PC' : /Mac/.test(u) ? 'Mac' : 'Linux PC';
+  const browser = /Edg/.test(u) ? 'Edge' : /SamsungBrowser/.test(u) ? 'Samsung Internet' : /Firefox|FxiOS/.test(u) ? 'Firefox' : /Chrome|CriOS/.test(u) ? 'Chrome' : /Safari/.test(u) ? 'Safari' : 'Browser';
+  return `${os}, ${browser}`;
+}
 
 function resetReceiver() {
-  clearInterval(recvTick);
+  clearInterval(recvTick); clearInterval(idleTick);
   recvPeer?.destroy(); recvPeer = null;
   urls.forEach((u) => URL.revokeObjectURL(u));
   urls = []; received = [];
@@ -310,7 +403,7 @@ const progress = (label, pct) => {
   $('#progressBar').style.width = `${pct}%`;
 };
 
-$('#receiveForm').addEventListener('submit', (e) => {
+$('#receiveForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const value = $('#codeInput').value;
   if (!/^\d{6}$/.test(value)) return fail('Enter all 6 digits');
@@ -320,41 +413,54 @@ $('#receiveForm').addEventListener('submit', (e) => {
   $('#receiveProgress').classList.remove('d-none');
   progress('Connecting...', 0);
 
-  const peer = new Peer(PEER_OPTIONS);
+  const options = await peerOptions;
+  const peer = new Peer(options);
   recvPeer = peer;
-  let manifest = null, index = 0, chunks = [], got = 0, total = 0, all = 0, complete = false;
-  const giveUp = setTimeout(() => { if (recvPeer === peer && !manifest) fail('No response. Ask the sender to accept, or try again.'); }, 60000);
+  let manifest = null, names = [], index = 0, parts = [], chunks = [], pending = 0, got = 0, total = 0, all = 0, shown = 0, last = Date.now(), complete = false;
+  const giveUp = setTimeout(() => {
+    if (recvPeer === peer && !manifest) fail('Could not connect. Keep the sender page open, or try both devices on the same Wi-Fi.');
+  }, 30000);
 
   const closeFile = () => { // finish every file that has all its bytes
     while (manifest && index < manifest.length && got === manifest[index].size) {
       const meta = manifest[index++];
-      received.push({ ...meta, blob: new Blob(chunks, { type: meta.mime }) });
-      chunks = []; got = 0;
+      received.push({ ...meta, blob: new Blob([...parts, ...chunks], { type: meta.mime }) });
+      parts = []; chunks = []; pending = 0; got = 0;
     }
   };
 
   peer.on('error', (err) => {
-    if (recvPeer !== peer || complete) return;
+    // once files are flowing, losing the code server does not matter
+    if (recvPeer !== peer || complete || manifest) return;
     clearTimeout(giveUp);
     fail(err.type === 'peer-unavailable' ? 'Wrong or expired code' : 'Connection problem. Please try again.');
   });
   peer.on('open', () => {
     const conn = peer.connect(PREFIX + value, { reliable: true, serialization: 'raw' });
-    conn.on('open', () => progress('Waiting for the sender to accept...', 0));
+    conn.on('open', () => {
+      conn.send(JSON.stringify({ type: 'hello', device: deviceName() }));
+      progress('Connected. Starting...', 0);
+      last = Date.now();
+      idleTick = setInterval(() => { if (!complete && Date.now() - last > STALL) fail('Transfer stopped. Please try again.'); }, 5000);
+    });
     conn.on('data', (data) => {
       if (recvPeer !== peer) return;
+      last = Date.now();
       if (typeof data === 'string') {
         const msg = JSON.parse(data);
-        if (msg.type === 'rejected') { clearTimeout(giveUp); fail('The sender rejected the request'); }
         if (msg.type === 'manifest') {
           clearTimeout(giveUp);
-          manifest = msg.files.map((f) => ({ path: safePath(f.path), size: Number(f.size), mime: String(f.mime || 'application/octet-stream'), isText: !!f.isText }));
+          names = names.concat(msg.files);
+          if (!msg.last) return;
+          manifest = names.map((f) => ({ path: safePath(f.path), size: Number(f.size), mime: String(f.mime || 'application/octet-stream'), isText: !!f.isText }));
           total = manifest.reduce((s, f) => s + f.size, 0);
+          if (!(total <= MAX_TOTAL)) return fail('This share is over the 1 GB limit');
           closeFile();
         }
         if (msg.type === 'done' && manifest) {
           if (index !== manifest.length) return fail('Transfer was incomplete. Try again.');
           complete = true;
+          clearInterval(idleTick);
           $('#receiveBtn').disabled = false;
           conn.send(JSON.stringify({ type: 'received' }));
           showResult();
@@ -362,9 +468,14 @@ $('#receiveForm').addEventListener('submit', (e) => {
         }
       } else if (manifest && index < manifest.length) {
         chunks.push(data);
-        got += data.byteLength; all += data.byteLength;
+        got += data.byteLength; all += data.byteLength; pending += data.byteLength;
+        // group small chunks so big files use less memory
+        if (pending >= 8 * READ_BLOCK) { parts.push(new Blob(chunks)); chunks = []; pending = 0; }
         if (got > manifest[index].size) return fail('Invalid data received');
-        progress(`Receiving ${manifest[index].path}`, total ? all / total * 100 : 100);
+        if (Date.now() - shown > 150 || all === total) {
+          shown = Date.now();
+          progress(`Receiving ${manifest[index].path}`, total ? all / total * 100 : 100);
+        }
         closeFile();
       }
     });
@@ -390,7 +501,7 @@ async function showResult() {
   }
   if (files.length > 1) $('#zipBtn').classList.remove('d-none');
 
-  files.forEach((f, i) => {
+  files.slice(0, 200).forEach((f, i) => {
     const col = el('div', 'col-12 col-sm-6');
     const card = el('div', 'glass p-2 h-100 d-flex flex-column gap-2');
     const kind = f.mime.split('/')[0];
@@ -407,6 +518,7 @@ async function showResult() {
     card.append(name, btn); col.append(card);
     $('#receivedList').append(col);
   });
+  if (files.length > 200) $('#receivedList').append(el('p', 'text-secondary', `+ ${files.length - 200} more files. Use "Download all as ZIP".`));
   if (window.gsap && !reduced && files.length) gsap.from('#receivedList > div', { y: 25, opacity: 0, stagger: .04 });
   celebrate();
 }
@@ -422,13 +534,13 @@ $('#zipBtn').onclick = async () => {
     used.add(name); zip.file(name, f.blob);
   });
   $('#zipBtn').disabled = true;
-  try { save(await zip.generateAsync({ type: 'blob' }), 'codeshare.zip'); }
+  try { save(await zip.generateAsync({ type: 'blob', streamFiles: true }), 'codeshare.zip'); }
   finally { $('#zipBtn').disabled = false; }
 };
 
 /* ---------- shared link, PWA ---------- */
 const linked = new URLSearchParams(location.search).get('code');
-if (/^\d{6}$/.test(linked || '')) { setMode('receive'); $('#codeInput').value = linked; }
+if (/^\d{6}$/.test(linked || '')) { setMode('receive'); $('#codeInput').value = linked; $('#receiveForm').requestSubmit(); }
 
 window.addEventListener('beforeunload', (e) => { if (sendPeer) e.preventDefault(); });
 let installEvent = null;
