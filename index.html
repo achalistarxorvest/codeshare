@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-bs-theme="dark">
+<html lang="en" data-bs-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8,7 +8,7 @@
 <meta name="keywords" content="share text online, send files with code, 6 digit file sharing, share folder online, send photos phone to pc, p2p file transfer">
 <meta name="robots" content="index, follow">
 <link rel="canonical" href="https://YOUR-DOMAIN.com/">
-<meta name="theme-color" content="#0b1020">
+<meta name="theme-color" content="#4f46e5">
 <meta property="og:type" content="website">
 <meta property="og:title" content="CodeShare - Share anything with a 6-digit code">
 <meta property="og:description" content="Text, files, images and folders, device to device. No sign-up.">
@@ -76,7 +76,10 @@
         <input type="file" id="pickAudio" accept="audio/*" multiple hidden>
         <input type="file" id="pickVideo" accept="video/*" multiple hidden>
 
-        <div id="dropZone" class="drop-zone">Drag and drop files or folders here</div>
+        <div id="dropZone" class="drop-zone"><i class="bi bi-cloud-arrow-up d-block fs-2"></i>Drag and drop files or folders here<small class="d-block text-secondary">Maximum 1 GB in one share</small></div>
+        <div id="limitAlert" class="alert alert-danger mt-2 mb-0 d-none" role="alert"></div>
+        <div class="progress mt-3" style="height:6px"><div id="usage" class="progress-bar" style="width:0"></div></div>
+        <div class="small text-secondary text-end" id="usageText">0 B of 1 GB</div>
         <div class="d-flex justify-content-between align-items-center mt-3 d-none" id="selectedHead">
           <strong id="selectedSummary"></strong>
           <button class="btn btn-sm btn-outline-danger" id="clearBtn">Clear all</button>
@@ -88,21 +91,24 @@
       <div id="codeView" class="text-center d-none">
         <p class="mb-2 text-secondary">Enter this code on the other device</p>
         <div id="codeDigits" class="code-digits" aria-live="polite"></div>
-        <div class="timer mt-3"><i class="bi bi-hourglass-split"></i> Expires in <b id="sendTimer">05:00</b></div>
+        <div id="qr" class="qr mt-3"></div>
+        <p class="small text-secondary mb-0">Scan with a phone camera to receive</p>
+        <div class="timer mt-3"><i class="bi bi-hourglass-split"></i> <span id="timeLabel">Expires in</span> <b id="sendTimer">05:00</b></div>
         <div class="progress mt-2" style="height:6px"><div id="timeBar" class="progress-bar" style="width:100%"></div></div>
         <div class="d-flex flex-wrap justify-content-center gap-2 mt-3">
           <button class="btn btn-outline-info" id="copyCodeBtn"><i class="bi bi-clipboard"></i> Copy code</button>
           <button class="btn btn-outline-info" id="shareLinkBtn"><i class="bi bi-share"></i> Share link</button>
           <button class="btn btn-outline-danger" id="stopBtn"><i class="bi bi-x-circle"></i> Stop sharing</button>
         </div>
-        <p class="small text-warning mt-3 mb-0">Keep this page open until the other device has received everything.</p>
-        <div class="form-check form-switch d-inline-block mt-3 text-start">
-          <input class="form-check-input" type="checkbox" role="switch" id="autoAccept">
-          <label class="form-check-label" for="autoAccept">Share with many people (accept everyone automatically)</label>
+        <p class="small text-secondary mt-3 mb-0">Keep this page open. Anyone with this code receives the data automatically, many devices at once.</p>
+      </div>
+
+      <div id="devices" class="mt-4 d-none">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <h2 class="h6 fw-bold mb-0"><i class="bi bi-hdd-network"></i> Devices</h2>
+          <span class="badge rounded-pill text-bg-success">Delivered: <span id="deliveredCount">0</span></span>
         </div>
-        <p class="small text-secondary mb-0">Anyone who has the code gets the data. Keep this off for private files.</p>
-        <p class="fw-semibold mt-2 mb-0" aria-live="polite">Delivered to <span id="deliveredCount">0</span> device(s)</p>
-        <div id="receivers" class="mt-3 text-start"></div>
+        <div id="receivers" aria-live="polite"></div>
       </div>
     </section>
 
@@ -143,8 +149,9 @@
   <section class="mt-5" aria-labelledby="faq" data-aos="fade-up">
     <h2 id="faq" class="text-center mb-3">Frequently asked questions</h2>
     <details class="glass p-3 mb-2"><summary>Are my files stored on a server?</summary><p class="mt-2 mb-0">No database or file storage is used. Data travels encrypted between the two devices; a signalling server only helps them find each other. On some networks an encrypted relay passes the data along.</p></details>
-    <details class="glass p-3 mb-2"><summary>Do both devices need the same Wi-Fi?</summary><p class="mt-2 mb-0">No. Each device only needs internet access: Wi-Fi or mobile data. Some strict office or mobile networks may still block the connection.</p></details>
-    <details class="glass p-3 mb-2"><summary>How long does the code work?</summary><p class="mt-2 mb-0">5 minutes, and only while the sender's page is open.</p></details>
+    <details class="glass p-3 mb-2"><summary>Do both devices need the same Wi-Fi?</summary><p class="mt-2 mb-0">No. Devices can be on the same Wi-Fi or on different networks. Each needs internet access to connect with the code. Some mobile and office networks need a relay server.</p></details>
+    <details class="glass p-3 mb-2"><summary>How long does the code work?</summary><p class="mt-2 mb-0">5 minutes. The timer does not run while a device is receiving, and starts again when sending finishes. The sender's page must stay open.</p></details>
+    <details class="glass p-3 mb-2"><summary>How much can I share?</summary><p class="mt-2 mb-0">Up to 1 GB in one share. Phones with little memory may manage less.</p></details>
     <details class="glass p-3 mb-2"><summary>Can I send a folder from a phone?</summary><p class="mt-2 mb-0">Folder selection depends on the browser. If your phone does not offer it, select multiple files instead.</p></details>
   </section>
 </main>
@@ -154,11 +161,16 @@
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/aos@2.3.4/dist/aos.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/animejs@3.2.2/lib/anime.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.js"></script>
+<script>
+if (location.protocol === 'file:') document.body.insertAdjacentHTML('afterbegin', '<div class="alert alert-danger m-2">Ye file seedha khuli hai, isliye sharing kaam nahi karegi. ZIP ko Extract karke website upload karein ya Live Server se kholein.</div>');
+</script>
+<script src="js/config.js"></script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>

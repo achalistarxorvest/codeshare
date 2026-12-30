@@ -17,16 +17,14 @@ Poora folder Netlify (drag and drop), Vercel, Cloudflare Pages ya GitHub Pages p
 - Play Store: https://www.pwabuilder.com me apna URL dalein, Android package banega.
 - App Store: PWABuilder ya Capacitor (Mac, Xcode, Apple Developer account chahiye).
 
-## Alag networks (internet) aur bahut saare receivers
-- Same WiFi zaroori nahi, bas dono devices par internet chahiye.
-- Kuch mobile/office networks direct connection rokte hain. Pakke kaam ke liye apna TURN server
-  (coturn ya koi hosted TURN service) js/app.js se pehle set karein:
-      <script>window.PEER_OPTIONS = { config: { iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'turn:YOUR-TURN:3478', username: 'USER', credential: 'PASS' } ] } };</script>
-- Har receiver ko data sender ke device se alag se jata hai, isliye zyada log = dheemi speed.
+## Mobile data / alag networks (zaroori setup)
+1. https://dashboard.metered.ca/signup?tool=turnserver par free account banayein (20 GB/month free).
+2. TURN credentials URL copy karke js/config.js me TURN_API_URL me paste karein.
+3. Dobara upload karein. Note: public website par ye API key sabko dikh sakti hai, isliye usage check karte rahein.
 
 ## Limits
+- Ek share me max 1 GB (js/app.js me MAX_TOTAL). Kam memory wale phone par isse kam bhi fail ho sakta hai.
+- Relay (TURN) se gaya data aapke TURN quota me ginta hai.
 - Sender ka page khula hona chahiye. Phone par screen lock ya app switch se transfer ruk sakta hai.
 - Received files memory me rehti hain; phone par bahut badi files (kai sau MB) fail ho sakti hain.
 - Signalling free PeerJS cloud server se hoti hai (uptime ki guarantee nahi). Zyada users ke liye
