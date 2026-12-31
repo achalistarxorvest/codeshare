@@ -38,3 +38,40 @@ header .hero-sub{color:rgba(255,255,255,.85)!important}
 .feature{font-size:2rem;color:var(--g1)}summary{cursor:pointer;font-weight:600}
 @media (max-width:420px){.mode-switch{display:flex!important}.mode-btn{min-width:0;flex:1}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ---------- effects ---------- */
+.blob{background:linear-gradient(120deg,#4f46e5,#7c3aed,#db2777,#f97316,#4f46e5);background-size:300% 300%;animation:flow 14s ease infinite;overflow:hidden}
+.blob::before,.blob::after{content:"";position:absolute;width:260px;height:260px;border-radius:50%;background:rgba(255,255,255,.13);animation:drift 9s ease-in-out infinite alternate}
+.blob::before{top:-80px;left:6%}.blob::after{bottom:-90px;right:8%;animation-delay:-4s}
+@keyframes flow{0%,100%{background-position:0 50%}50%{background-position:100% 50%}}
+@keyframes drift{to{transform:translate(70px,45px) scale(1.25)}}
+.glass{position:relative}
+.glass::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .3s;background:radial-gradient(320px circle at var(--mx,50%) var(--my,50%),rgba(124,58,237,.13),transparent 65%)}
+.glass:hover::before{opacity:1}
+article.glass{transition:transform .25s,box-shadow .25s}
+article.glass:hover{transform:translateY(-8px);box-shadow:0 26px 55px rgba(79,70,229,.22)}
+.btn,.picker{position:relative;overflow:hidden}
+.btn-grad{background-size:200% 100%;background-image:linear-gradient(90deg,#4f46e5,#db2777,#4f46e5);animation:flow 5s ease infinite;box-shadow:0 10px 25px rgba(124,58,237,.35);transition:transform .2s,box-shadow .2s}
+.btn-grad:hover:not(:disabled){transform:translateY(-3px);box-shadow:0 16px 32px rgba(124,58,237,.45)}
+.btn:active,.picker:active{transform:scale(.96)}
+.picker:hover{box-shadow:0 10px 22px rgba(79,70,229,.2)}
+.picker i{transition:transform .25s}.picker:hover i{transform:scale(1.25) rotate(-8deg)}
+.picker:nth-child(2) i{color:#db2777}.picker:nth-child(3) i{color:#f59e0b}.picker:nth-child(4) i{color:#06b6d4}
+.picker:nth-child(5) i{color:#22c55e}.picker:nth-child(6) i{color:#7c3aed}.picker:nth-child(7) i{color:#ef4444}
+.drop-zone:hover i,.drop-zone.over i{animation:bob .8s ease-in-out infinite alternate}
+@keyframes bob{to{transform:translateY(-6px)}}
+.ripple{position:absolute;width:var(--size);height:var(--size);border-radius:50%;background:currentColor;pointer-events:none;transform:translate(-50%,-50%);animation:ripple .65s ease-out forwards}
+@keyframes ripple{from{opacity:.35;scale:0}to{opacity:0;scale:1}}
+.spark{position:fixed;width:8px;height:8px;border-radius:50%;pointer-events:none;z-index:2000}
+.cursor-ring,.cursor-dot{position:fixed;top:0;left:0;border-radius:50%;pointer-events:none;z-index:2001;opacity:0}
+.cursor-ring{width:36px;height:36px;margin:-18px 0 0 -18px;border:2px solid #7c3aed;box-shadow:0 0 0 1px rgba(255,255,255,.7);transition:scale .2s,background-color .2s,opacity .2s}
+.cursor-dot{width:8px;height:8px;margin:-4px 0 0 -4px;background:#db2777;box-shadow:0 0 0 1px #fff}
+.has-cursor .cursor-ring,.has-cursor .cursor-dot{opacity:1}
+.cursor-ring.hover{scale:1.6;background:rgba(124,58,237,.16)}
+.cursor-ring.down{scale:.7}
+@media (prefers-reduced-motion:reduce){.blob,.blob::before,.blob::after,.btn-grad{animation:none!important}}
+/* entrance of the picker buttons */
+.picker{animation:pop .5s cubic-bezier(.3,1.6,.5,1) both}
+.picker:nth-child(2){animation-delay:.05s}.picker:nth-child(3){animation-delay:.1s}.picker:nth-child(4){animation-delay:.15s}
+.picker:nth-child(5){animation-delay:.2s}.picker:nth-child(6){animation-delay:.25s}.picker:nth-child(7){animation-delay:.3s}
+@keyframes pop{from{opacity:0;scale:.6}}
