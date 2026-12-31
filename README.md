@@ -23,7 +23,7 @@ Poora folder Netlify (drag and drop), Vercel, Cloudflare Pages ya GitHub Pages p
 3. Dobara upload karein. Note: public website par ye API key sabko dikh sakti hai, isliye usage check karte rahein.
 
 ## Limits
-- Ek share me max 1 GB (js/app.js me MAX_TOTAL). Kam memory wale phone par isse kam bhi fail ho sakta hai.
+- Ek share me max 2 GB (js/app.js me MAX_TOTAL). Kam memory wale phone par isse kam bhi fail ho sakta hai.
 - Relay (TURN) se gaya data aapke TURN quota me ginta hai.
 - Sender ka page khula hona chahiye. Phone par screen lock ya app switch se transfer ruk sakta hai.
 - Received files memory me rehti hain; phone par bahut badi files (kai sau MB) fail ho sakti hain.
