@@ -1,8 +1,8 @@
 const TTL = 5 * 60 * 1000;          // code and data lifetime
-const CHUNK = 16 * 1024;            // small chunks work on every browser
-const MAX_BUFFER = 4 * 1024 * 1024; // pause sending above this
-const MAX_TOTAL = 1024 ** 3;        // 1 GB per share
-const READ_BLOCK = 1024 * 1024;     // read files 1 MB at a time
+const MAX_CHUNK = 256 * 1024;       // biggest piece sent at once, if both browsers allow it
+const MAX_BUFFER = 8 * 1024 * 1024; // pause sending above this
+const MAX_TOTAL = 2 * 1024 ** 3;    // 2 GB per share
+const READ_BLOCK = 4 * 1024 * 1024; // read files 4 MB at a time
 const PART = 200;                   // file names per list message
 const STALL = 60000;                // give up on a silent device
 const PREFIX = 'codeshare-v1-';     // change this to your own unique value
@@ -67,7 +67,6 @@ const celebrate = () => window.confetti && !reduced && confetti({ particleCount:
 if (window.AOS) AOS.init({ once: true, duration: 700, disable: reduced });
 if (window.gsap && !reduced) {
   gsap.from('.hero-title, .hero-sub, .mode-switch', { y: 30, opacity: 0, stagger: .12, duration: .7, ease: 'power3.out' });
-  gsap.from('.picker', { scale: .6, opacity: 0, stagger: .05, delay: .3, ease: 'back.out(1.7)' });
 }
 
 /* ---------- mode + theme ---------- */
@@ -89,7 +88,7 @@ $('#themeBtn').onclick = () => setTheme(document.documentElement.dataset.bsTheme
 let items = []; // { file, path }
 
 const textSize = () => new Blob([$('#textInput').value]).size;
-const TOO_BIG = 'Limit is 1 GB. You cannot share a file or folder larger than this.';
+const TOO_BIG = 'Limit is 2 GB. You cannot share a file or folder larger than this.';
 
 function addFiles(list) {
   const key = (p, f) => `${p}|${f.size}|${f.lastModified}`;
@@ -128,7 +127,7 @@ function renderSelected() {
   const size = items.reduce((s, i) => s + i.file.size, 0);
   $('#selectedSummary').textContent = `${items.length} file(s), ${fmtSize(size)}`;
   $('#usage').style.width = `${Math.min(100, size / MAX_TOTAL * 100)}%`;
-  $('#usageText').textContent = `${fmtSize(size)} of 1 GB`;
+  $('#usageText').textContent = `${fmtSize(size)} of 2 GB`;
 }
 $$('.picker').forEach((b) => b.addEventListener('click', () => {
   // many phone browsers cannot pick a whole folder
@@ -287,6 +286,7 @@ function onReceiver(conn) {
   };
   const stalled = setTimeout(() => { if (!conn.open) setState('Failed', 'danger'); }, 30000);
   const start = async () => {
+    const since = Date.now();
     clearTimeout(stalled);
     if (!payload) return;
     setState('Sending', 'info', true);
@@ -295,7 +295,7 @@ function onReceiver(conn) {
       await transfer(conn, payload, (sent, total) => {
         const pct = total ? sent / total * 100 : 100;
         bar.style.width = `${pct}%`;
-        info.textContent = `${info.dataset.device || 'Device'} - ${Math.floor(pct)}% (${fmtSize(sent)} of ${fmtSize(total)})`;
+        info.textContent = `${info.dataset.device || 'Device'} - ${Math.floor(pct)}% (${fmtSize(sent)} of ${fmtSize(total)}) ${speedText(sent, total, since)}`;
       });
       if (busy) ackTimer = setTimeout(() => { setState('Not confirmed', 'secondary'); finish(); }, 3 * STALL);
     } catch { setState('Stopped', 'danger'); finish(); conn.close(); }
@@ -321,22 +321,42 @@ function onReceiver(conn) {
   });
 }
 
+// resolves as soon as the send buffer has room (an event, so background tabs stay fast)
 function waitForDrain(channel) {
+  if (channel.readyState !== 'open') return Promise.reject(new Error('closed'));
+  if (channel.bufferedAmount <= MAX_BUFFER) return Promise.resolve();
   return new Promise((resolve, reject) => {
-    let last = channel.bufferedAmount, since = Date.now();
-    const check = () => {
-      if (channel.readyState !== 'open') return reject(new Error('closed'));
-      if (channel.bufferedAmount <= MAX_BUFFER) return resolve();
-      if (channel.bufferedAmount !== last) { last = channel.bufferedAmount; since = Date.now(); }
-      if (Date.now() - since > STALL) return reject(new Error('stalled'));
-      setTimeout(check, 20);
+    let last = channel.bufferedAmount, timer = null;
+    const end = (error) => {
+      clearInterval(timer);
+      channel.removeEventListener('bufferedamountlow', low);
+      channel.removeEventListener('close', closed);
+      if (error) reject(error); else resolve();
     };
-    check();
+    const low = () => end();
+    const closed = () => end(new Error('closed'));
+    channel.bufferedAmountLowThreshold = MAX_BUFFER / 2;
+    channel.addEventListener('bufferedamountlow', low);
+    channel.addEventListener('close', closed);
+    timer = setInterval(() => {
+      if (channel.bufferedAmount <= MAX_BUFFER) return end();
+      if (channel.bufferedAmount === last) end(new Error('stalled'));
+      last = channel.bufferedAmount;
+    }, STALL);
   });
+}
+
+// speed and time left, e.g. "12.4 MB/s, 01:10 left"
+function speedText(done, total, since) {
+  const seconds = (Date.now() - since) / 1000;
+  if (seconds < 1 || !done) return '';
+  const rate = done / seconds;
+  return `${fmtSize(rate)}/s, ${fmtTime((total - done) / rate * 1000)} left`;
 }
 
 async function transfer(conn, list, onProgress) {
   const channel = conn.dataChannel;
+  const chunk = Math.min(MAX_CHUNK, conn.peerConnection?.sctp?.maxMessageSize || 64 * 1024);
   const total = list.reduce((s, i) => s + i.blob.size, 0);
   let sent = 0, shown = 0;
   const post = async (data) => {
@@ -351,8 +371,8 @@ async function transfer(conn, list, onProgress) {
   for (const item of list) {
     for (let start = 0; start < item.blob.size; start += READ_BLOCK) {
       const block = await item.blob.slice(start, start + READ_BLOCK).arrayBuffer();
-      for (let o = 0; o < block.byteLength; o += CHUNK) {
-        const piece = block.slice(o, o + CHUNK);
+      for (let o = 0; o < block.byteLength; o += chunk) {
+        const piece = block.slice(o, o + chunk);
         await post(piece);
         sent += piece.byteLength;
         if (Date.now() - shown > 150) { shown = Date.now(); onProgress(sent, total); }
@@ -416,7 +436,7 @@ $('#receiveForm').addEventListener('submit', async (e) => {
   const options = await peerOptions;
   const peer = new Peer(options);
   recvPeer = peer;
-  let manifest = null, names = [], index = 0, parts = [], chunks = [], pending = 0, got = 0, total = 0, all = 0, shown = 0, last = Date.now(), complete = false;
+  let manifest = null, names = [], index = 0, parts = [], chunks = [], pending = 0, got = 0, total = 0, all = 0, shown = 0, began = 0, last = Date.now(), complete = false;
   const giveUp = setTimeout(() => {
     if (recvPeer === peer && !manifest) fail('Could not connect. Keep the sender page open, or try both devices on the same Wi-Fi.');
   }, 30000);
@@ -454,7 +474,7 @@ $('#receiveForm').addEventListener('submit', async (e) => {
           if (!msg.last) return;
           manifest = names.map((f) => ({ path: safePath(f.path), size: Number(f.size), mime: String(f.mime || 'application/octet-stream'), isText: !!f.isText }));
           total = manifest.reduce((s, f) => s + f.size, 0);
-          if (!(total <= MAX_TOTAL)) return fail('This share is over the 1 GB limit');
+          if (!(total <= MAX_TOTAL)) return fail('This share is over the 2 GB limit');
           closeFile();
         }
         if (msg.type === 'done' && manifest) {
@@ -467,14 +487,15 @@ $('#receiveForm').addEventListener('submit', async (e) => {
           setTimeout(() => peer.destroy(), 1500);
         }
       } else if (manifest && index < manifest.length) {
+        if (!began) began = Date.now();
         chunks.push(data);
         got += data.byteLength; all += data.byteLength; pending += data.byteLength;
         // group small chunks so big files use less memory
-        if (pending >= 8 * READ_BLOCK) { parts.push(new Blob(chunks)); chunks = []; pending = 0; }
+        if (pending >= 2 * READ_BLOCK) { parts.push(new Blob(chunks)); chunks = []; pending = 0; }
         if (got > manifest[index].size) return fail('Invalid data received');
         if (Date.now() - shown > 150 || all === total) {
           shown = Date.now();
-          progress(`Receiving ${manifest[index].path}`, total ? all / total * 100 : 100);
+          progress(`Receiving ${manifest[index].path} ${speedText(all, total, began)}`, total ? all / total * 100 : 100);
         }
         closeFile();
       }
