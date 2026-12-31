@@ -161,7 +161,7 @@ const zone = $('#dropZone');
 document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) zone.classList.remove('over'); });
 document.addEventListener('drop', async (e) => {
   e.preventDefault(); zone.classList.remove('over');
-  if (!$('#codeView').classList.contains('d-none')) return;
+  if ($('#composer').classList.contains('d-none')) return;
   const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
   const plain = [...e.dataTransfer.files];
   try { addFiles(entries.length ? (await Promise.all(entries.map((en) => walk(en)))).flat() : plain); }
@@ -169,7 +169,8 @@ document.addEventListener('drop', async (e) => {
 });
 
 /* ---------- SENDER ---------- */
-let sendPeer = null, sendTick = null, payload = null, code = '', deadline = 0, activeTransfers = 0, delivered = 0, deviceNo = 0;
+let sendPeer = null, sendTick = null, payload = null, code = '', deadline = 0, activeTransfers = 0, delivered = 0, deviceNo = 0, version = 0;
+const links = new Set(); // one "send the latest data" function per connected device
 
 const randomCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
 
@@ -178,16 +179,44 @@ $('#createBtn').onclick = async () => {
   if (!text && !items.length) return toast('Add some text or a file first');
   if (!window.Peer) return toast('Network library did not load. Check your internet.');
   if (items.reduce((s, i) => s + i.file.size, textSize()) > MAX_TOTAL) return warn(TOO_BIG);
+  const next = [];
+  if (text) next.push({ blob: new Blob([text], { type: 'text/plain' }), path: 'shared-text.txt', isText: true });
+  items.forEach((i) => next.push({ blob: i.file, path: i.path }));
+  payload = next;
+  version += 1;
+  if (sendPeer && deadline) { // already sharing: same code, new data
+    deadline = Date.now() + TTL;
+    showComposer(false);
+    links.forEach((send) => send());
+    toast(links.size ? `Sending new data to ${links.size} connected device(s)` : 'Data updated. The code is the same.');
+    return;
+  }
   $('#receivers').replaceChildren();
   delivered = 0; deviceNo = 0;
   $('#deliveredCount').textContent = '0';
   $('#devices').classList.add('d-none');
-  payload = [];
-  if (text) payload.push({ blob: new Blob([text], { type: 'text/plain' }), path: 'shared-text.txt', isText: true });
-  items.forEach((i) => payload.push({ blob: i.file, path: i.path }));
   $('#createBtn').disabled = true;
   openSender(0, await peerOptions);
   keepAwake();
+};
+
+const CREATE_LABEL = $('#createBtn').innerHTML;
+// while sharing, the composer can be opened again to send something else
+function showComposer(open) {
+  $('#composer').classList.toggle('d-none', !open);
+  $('#moreBtn').innerHTML = open ? '<i class="bi bi-x-lg"></i> Cancel' : '<i class="bi bi-plus-circle"></i> Share more data';
+  $('#createBtn').innerHTML = sendPeer && deadline ? '<i class="bi bi-send-fill"></i> Send new data (same code)' : CREATE_LABEL;
+  $('#createBtn').disabled = false;
+}
+$('#moreBtn').onclick = () => {
+  const open = $('#composer').classList.contains('d-none');
+  if (open) { // start with an empty box
+    items = []; renderSelected();
+    $('#textInput').value = ''; $('#textInput').dispatchEvent(new Event('input'));
+    $('#limitAlert').classList.add('d-none');
+  }
+  showComposer(open);
+  if (open) { animateCss($('#composer'), 'fadeInDown'); $('#composer').scrollIntoView({ behavior: reduced ? 'auto' : 'smooth' }); }
 };
 
 function openSender(attempt, options) {
@@ -221,7 +250,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function showCode() {
-  $('#composer').classList.add('d-none');
+  showComposer(false);
   $('#codeView').classList.remove('d-none');
   $('#codeDigits').replaceChildren(...[...code].map((d) => el('span', '', d)));
   const qr = qrcodeAvailable();
@@ -247,8 +276,8 @@ function stopSharing() {
   sendPeer = null; payload = null; deadline = 0; code = ''; activeTransfers = 0;
   $$('#receivers .state.live').forEach((n) => { n.textContent = 'Stopped'; n.className = 'state badge text-bg-secondary'; });
   $('#codeView').classList.add('d-none');
-  $('#composer').classList.remove('d-none');
-  $('#createBtn').disabled = false;
+  links.clear();
+  showComposer(true);
 }
 $('#stopBtn').onclick = () => { stopSharing(); toast('Sharing stopped'); };
 $('#copyCodeBtn').onclick = () => copy(code);
@@ -267,7 +296,7 @@ function onReceiver(conn) {
   const name = el('strong', 'd-block', `Device ${number}`);
   const info = el('small', 'text-secondary', 'Connecting...');
   const state = el('span', 'state live badge text-bg-warning', 'Connecting');
-  const bar = el('div', 'progress-bar');
+  const bar = el('div', 'progress-bar progress-bar-striped progress-bar-animated');
   const wrap = el('div', 'progress'); wrap.append(bar);
   const mid = el('div', 'flex-grow-1 min-w-0'); mid.append(name, info, wrap);
   card.append(icon, mid, state);
@@ -275,7 +304,7 @@ function onReceiver(conn) {
   $('#devices').classList.remove('d-none');
   animateCss(card, 'fadeInUp');
 
-  let busy = false, ackTimer = null;
+  let busy = false, ackTimer = null, sentVersion = 0;
   const setState = (text, color, live = false) => { state.textContent = text; state.className = `state ${live ? 'live ' : ''}badge text-bg-${color}`; };
   const finish = () => {
     clearTimeout(ackTimer);
@@ -286,18 +315,22 @@ function onReceiver(conn) {
   };
   const stalled = setTimeout(() => { if (!conn.open) setState('Failed', 'danger'); }, 30000);
   const start = async () => {
-    const since = Date.now();
     clearTimeout(stalled);
-    if (!payload) return;
+    // one transfer at a time; a newer version is sent when this one is confirmed
+    if (!payload || busy || !conn.open || sentVersion === version) return;
+    sentVersion = version;
+    links.add(start);
+    bar.style.width = '0%';
+    const since = Date.now();
     setState('Sending', 'info', true);
     busy = true; activeTransfers += 1;
     try {
       await transfer(conn, payload, (sent, total) => {
         const pct = total ? sent / total * 100 : 100;
         bar.style.width = `${pct}%`;
-        info.textContent = `${info.dataset.device || 'Device'} - ${Math.floor(pct)}% (${fmtSize(sent)} of ${fmtSize(total)}) ${speedText(sent, total, since)}`;
+        info.textContent = `${info.dataset.device || 'Device'} - ${Math.floor(pct)}% (${fmtSize(sent)} of ${fmtSize(total)}) ${sent < total ? speedText(sent, total, since) : ''}`;
       });
-      if (busy) ackTimer = setTimeout(() => { setState('Not confirmed', 'secondary'); finish(); }, 3 * STALL);
+      if (busy) ackTimer = setTimeout(() => { setState('Not confirmed', 'secondary'); finish(); start(); }, 3 * STALL);
     } catch { setState('Stopped', 'danger'); finish(); conn.close(); }
   };
   if (conn.open) start(); else conn.on('open', start);
@@ -312,10 +345,12 @@ function onReceiver(conn) {
     if (msg.type === 'received') {
       setState('Delivered', 'success'); finish(); celebrate();
       $('#deliveredCount').textContent = ++delivered;
+      start(); // the data may have changed meanwhile
     }
   });
   conn.on('close', () => {
     clearTimeout(stalled);
+    links.delete(start);
     if (busy) setState('Disconnected', 'danger');
     finish();
   });
@@ -407,7 +442,7 @@ function resetReceiver() {
   urls = []; received = [];
   $('#receivedText').value = '';
   $('#receivedList').replaceChildren();
-  ['#result', '#textResult', '#zipBtn', '#receiveProgress'].forEach((s) => $(s).classList.add('d-none'));
+  ['#result', '#textResult', '#zipBtn', '#receiveProgress', '#liveNote'].forEach((s) => $(s).classList.add('d-none'));
   $('#receiveBtn').disabled = false;
 }
 
@@ -436,7 +471,7 @@ $('#receiveForm').addEventListener('submit', async (e) => {
   const options = await peerOptions;
   const peer = new Peer(options);
   recvPeer = peer;
-  let manifest = null, names = [], index = 0, parts = [], chunks = [], pending = 0, got = 0, total = 0, all = 0, shown = 0, began = 0, last = Date.now(), complete = false;
+  let manifest = null, names = [], index = 0, parts = [], chunks = [], pending = 0, got = 0, total = 0, all = 0, shown = 0, began = 0, last = Date.now(), complete = false, receiving = false, batch = [];
   const giveUp = setTimeout(() => {
     if (recvPeer === peer && !manifest) fail('Could not connect. Keep the sender page open, or try both devices on the same Wi-Fi.');
   }, 30000);
@@ -444,9 +479,21 @@ $('#receiveForm').addEventListener('submit', async (e) => {
   const closeFile = () => { // finish every file that has all its bytes
     while (manifest && index < manifest.length && got === manifest[index].size) {
       const meta = manifest[index++];
-      received.push({ ...meta, blob: new Blob([...parts, ...chunks], { type: meta.mime }) });
+      batch.push({ ...meta, blob: new Blob([...parts, ...chunks], { type: meta.mime }) });
       parts = []; chunks = []; pending = 0; got = 0;
     }
+  };
+
+  // a problem during a later batch must not erase what already arrived
+  const abort = (message) => {
+    if (!complete) return fail(message);
+    receiving = false; batch = []; manifest = null;
+    clearInterval(idleTick);
+    peer.destroy();
+    $('#receiveProgress').classList.add('d-none');
+    $('#liveNote').classList.add('d-none');
+    startExpiry();
+    toast(message);
   };
 
   peer.on('error', (err) => {
@@ -461,7 +508,7 @@ $('#receiveForm').addEventListener('submit', async (e) => {
       conn.send(JSON.stringify({ type: 'hello', device: deviceName() }));
       progress('Connected. Starting...', 0);
       last = Date.now();
-      idleTick = setInterval(() => { if (!complete && Date.now() - last > STALL) fail('Transfer stopped. Please try again.'); }, 5000);
+      idleTick = setInterval(() => { if ((receiving || !complete) && Date.now() - last > STALL) abort('Transfer stopped. Please try again.'); }, 5000);
     });
     conn.on('data', (data) => {
       if (recvPeer !== peer) return;
@@ -470,21 +517,30 @@ $('#receiveForm').addEventListener('submit', async (e) => {
         const msg = JSON.parse(data);
         if (msg.type === 'manifest') {
           clearTimeout(giveUp);
+          if (!receiving) { // a new batch begins
+            receiving = true;
+            manifest = null; names = []; batch = []; parts = []; chunks = [];
+            index = 0; pending = 0; got = 0; total = 0; all = 0; began = 0;
+            clearInterval(recvTick);
+            $('#receiveProgress').classList.remove('d-none');
+            progress('Receiving...', 0);
+          }
           names = names.concat(msg.files);
           if (!msg.last) return;
           manifest = names.map((f) => ({ path: safePath(f.path), size: Number(f.size), mime: String(f.mime || 'application/octet-stream'), isText: !!f.isText }));
           total = manifest.reduce((s, f) => s + f.size, 0);
-          if (!(total <= MAX_TOTAL)) return fail('This share is over the 2 GB limit');
+          if (!(total <= MAX_TOTAL)) return abort('This share is over the 2 GB limit');
           closeFile();
         }
         if (msg.type === 'done' && manifest) {
-          if (index !== manifest.length) return fail('Transfer was incomplete. Try again.');
+          if (index !== manifest.length) return abort('Transfer was incomplete. Try again.');
           complete = true;
-          clearInterval(idleTick);
+          receiving = false; manifest = null;
           $('#receiveBtn').disabled = false;
           conn.send(JSON.stringify({ type: 'received' }));
-          showResult();
-          setTimeout(() => peer.destroy(), 1500);
+          $('#liveNote').classList.remove('d-none');
+          showResult(batch);
+          batch = [];
         }
       } else if (manifest && index < manifest.length) {
         if (!began) began = Date.now();
@@ -492,7 +548,7 @@ $('#receiveForm').addEventListener('submit', async (e) => {
         got += data.byteLength; all += data.byteLength; pending += data.byteLength;
         // group small chunks so big files use less memory
         if (pending >= 2 * READ_BLOCK) { parts.push(new Blob(chunks)); chunks = []; pending = 0; }
-        if (got > manifest[index].size) return fail('Invalid data received');
+        if (got > manifest[index].size) return abort('Invalid data received');
         if (Date.now() - shown > 150 || all === total) {
           shown = Date.now();
           progress(`Receiving ${manifest[index].path} ${speedText(all, total, began)}`, total ? all / total * 100 : 100);
@@ -500,28 +556,43 @@ $('#receiveForm').addEventListener('submit', async (e) => {
         closeFile();
       }
     });
-    conn.on('close', () => { if (recvPeer === peer && !complete) { clearTimeout(giveUp); fail('Sender disconnected'); } });
+    conn.on('close', () => {
+      if (recvPeer !== peer) return;
+      clearTimeout(giveUp);
+      if (!complete) fail('Sender disconnected');
+      else if (receiving) abort('Sender disconnected');
+      else $('#liveNote').classList.add('d-none');
+    });
   });
 });
 
-async function showResult() {
-  $('#receiveProgress').classList.add('d-none');
-  $('#result').classList.remove('d-none');
+function startExpiry() {
+  clearInterval(recvTick);
   const until = Date.now() + TTL;
   const tick = () => {
     $('#recvTimer').textContent = fmtTime(until - Date.now());
     if (Date.now() >= until) { resetReceiver(); $('#codeInput').value = ''; toast('Data expired and was cleared'); }
   };
-  tick(); recvTick = setInterval(tick, 500);
+  recvTick = setInterval(tick, 500);
+  tick();
+}
 
-  const textItem = received.find((f) => f.isText);
-  const files = received.filter((f) => !f.isText);
+async function showResult(batch) {
+  $('#receiveProgress').classList.add('d-none');
+  $('#result').classList.remove('d-none');
+  received = received.concat(batch);
+  startExpiry();
+  animateCss($('#result'), 'fadeInUp');
+
+  const textItem = batch.find((f) => f.isText); // newest text replaces the old one
+  const files = batch.filter((f) => !f.isText);
   if (textItem) {
     $('#receivedText').value = await textItem.blob.text();
     $('#textResult').classList.remove('d-none');
   }
-  if (files.length > 1) $('#zipBtn').classList.remove('d-none');
+  if (received.filter((f) => !f.isText).length > 1) $('#zipBtn').classList.remove('d-none');
 
+  const added = [];
   files.slice(0, 200).forEach((f, i) => {
     const col = el('div', 'col-12 col-sm-6');
     const card = el('div', 'glass p-2 h-100 d-flex flex-column gap-2');
@@ -538,9 +609,10 @@ async function showResult() {
     btn.onclick = () => save(f.blob, f.path.split('/').pop());
     card.append(name, btn); col.append(card);
     $('#receivedList').append(col);
+    added.push(col);
   });
   if (files.length > 200) $('#receivedList').append(el('p', 'text-secondary', `+ ${files.length - 200} more files. Use "Download all as ZIP".`));
-  if (window.gsap && !reduced && files.length) gsap.from('#receivedList > div', { y: 25, opacity: 0, stagger: .04 });
+  if (window.gsap && !reduced && files.length) gsap.from(added, { y: 25, opacity: 0, stagger: .04 });
   celebrate();
 }
 
