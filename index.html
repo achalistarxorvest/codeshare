@@ -78,7 +78,7 @@
 
         <div id="dropZone" class="drop-zone"><i class="bi bi-cloud-arrow-up d-block fs-2"></i>Drag and drop files or folders here<small class="d-block text-secondary">Maximum 2 GB in one share</small></div>
         <div id="limitAlert" class="alert alert-danger mt-2 mb-0 d-none" role="alert"></div>
-        <div class="progress mt-3" style="height:6px"><div id="usage" class="progress-bar" style="width:0"></div></div>
+        <div class="progress mt-3" style="height:6px"><div id="usage" class="progress-bar progress-bar-striped progress-bar-animated" style="width:0"></div></div>
         <div class="small text-secondary text-end" id="usageText">0 B of 2 GB</div>
         <div class="d-flex justify-content-between align-items-center mt-3 d-none" id="selectedHead">
           <strong id="selectedSummary"></strong>
@@ -94,8 +94,9 @@
         <div id="qr" class="qr mt-3"></div>
         <p class="small text-secondary mb-0">Scan with a phone camera to receive</p>
         <div class="timer mt-3"><i class="bi bi-hourglass-split"></i> <span id="timeLabel">Expires in</span> <b id="sendTimer">05:00</b></div>
-        <div class="progress mt-2" style="height:6px"><div id="timeBar" class="progress-bar" style="width:100%"></div></div>
+        <div class="progress mt-2" style="height:6px"><div id="timeBar" class="progress-bar progress-bar-striped progress-bar-animated" style="width:100%"></div></div>
         <div class="d-flex flex-wrap justify-content-center gap-2 mt-3">
+          <button class="btn btn-grad w-100" id="moreBtn"><i class="bi bi-plus-circle"></i> Share more data</button>
           <button class="btn btn-outline-info" id="copyCodeBtn"><i class="bi bi-clipboard"></i> Copy code</button>
           <button class="btn btn-outline-info" id="shareLinkBtn"><i class="bi bi-share"></i> Share link</button>
           <button class="btn btn-outline-danger" id="stopBtn"><i class="bi bi-x-circle"></i> Stop sharing</button>
@@ -123,6 +124,7 @@
         <div class="progress"><div id="progressBar" class="progress-bar progress-bar-striped progress-bar-animated"></div></div>
       </div>
       <div id="result" class="mt-4 d-none">
+        <div id="liveNote" class="alert alert-success py-2 d-none"><span class="live-dot"></span> Connected. New data from the sender arrives here automatically.</div>
         <div class="alert alert-info py-2">This data is removed from this page in <b id="recvTimer">05:00</b>. Save what you need.</div>
         <div id="textResult" class="d-none mb-3">
           <textarea id="receivedText" class="form-control" rows="10" readonly></textarea>
