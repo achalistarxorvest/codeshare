@@ -1,5 +1,5 @@
 // Network first, cache as fallback. Only app files are cached, never shared data.
-const CACHE = 'codeshare-v6';
+const CACHE = 'codeshare-v7';
 const SHELL = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/config.js', 'js/fx.js', 'manifest.json', 'icons/icon-192.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
